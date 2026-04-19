@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>VM Monitor - Compu Nube</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #f0f2f5; margin: 0; padding: 20px; color: #2c3e50; }
+        .container { max-width: 1100px; margin: auto; background: white; padding: 35px; border-radius: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 25px; margin-bottom: 40px; }
+        .stat-card { padding: 25px; border-radius: 12px; text-align: center; color: white; }
+        .bg-cpu { background: #3498db; } .bg-ram { background: #9b59b6; }
+        .section-title { border-left: 6px solid #2c3e50; padding-left: 15px; margin-top: 40px; font-size: 1.3em; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; table-layout: fixed; }
+        td { padding: 18px 10px; text-align: left; border-bottom: 1px solid #edf2f7; }
+        .status-dot { height: 12px; width: 12px; border-radius: 50%; display: inline-block; margin-right: 10px; }
+        .online { background-color: #2ecc71; box-shadow: 0 0 8px #2ecc71; }
+        .offline { background-color: #e74c3c; }
+        .btn { padding: 10px 18px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; color: white; transition: 0.2s; text-decoration: none; display: inline-block; }
+        .btn-add { background: #27ae60; } .btn-edit { background: #f39c12; } .btn-del { background: #e74c3c; } .btn-auto { background: #2980b9; }
+        .btn:disabled { background: #bdc3c7; cursor: not-allowed; }
+        .modal { display: none; position: fixed; z-index: 100; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); }
+        .modal-content { background: white; margin: 10% auto; padding: 30px; border-radius: 15px; width: 400px; }
+        .form-group { margin-bottom: 15px; } .form-group label { display: block; margin-bottom: 5px; } .form-group input { width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ddd; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1 style="text-align: center;">🚀 VM Monitor - Compu Nube</h1>
+    
+    <div class="stats-grid">
+        <div class="stat-card bg-cpu"><h3>CPU Host</h3><h2 id="cpu">0%</h2></div>
+        <div class="stat-card bg-ram"><h3>RAM Host</h3><h2 id="ram">0%</h2></div>
+    </div>
+
+    <div class="section-title">⚖️ Gestión de Balanceadores</div>
+    <table>
+        <tbody id="balancer-table"></tbody>
+        <tfoot>
+            <tr>
+                <td colspan="2" style="text-align: right; padding-top: 20px;">
+                    <button class="btn btn-edit ctrl-manual" onclick="openModal('vm')">Configurar Próximo Balanceador</button>
+                    <button class="btn btn-add ctrl-manual" onclick="crearNuevaVM()">+ Crear e Iniciar Balanceador</button>
+                </td>
+            </tr>
+        </tfoot>
+    </table>
+
+    <div class="section-title">🖥️ Gestión de Servidores (VMS)</div>
+    <table>
+        <tbody id="vm-table"></tbody>
+        <tfoot>
+            <tr>
+                <td colspan="2" style="text-align: right; padding-top: 20px;">
+                    <button class="btn btn-edit ctrl-manual" onclick="openModal('vm')">Configurar Próxima VM</button>
+                    <button class="btn btn-add ctrl-manual" id="main-add-btn" onclick="crearNuevaVM()">+ Crear e Iniciar VM</button>
+                </td>
+            </tr>
+        </tfoot>
+    </table>
+
+    <div class="section-title">🤖 Gestión de Auto-Scaling 
+        <button id="btnAuto" class="btn btn-auto" onclick="toggleAuto()">Activar Gestión Automática</button>
+    </div>
+    <p style="color: #7f8c8d; font-size: 0.9em;">Las máquinas creadas por el algoritmo aparecerán aquí.</p>
+    <table>
+        <tbody id="auto-table"></tbody>
+        <tfoot>
+            <tr>
+                <td colspan="2" style="text-align: right; padding-top: 20px;">
+                    <button class="btn btn-edit" onclick="openModal('auto')">Configurar Umbrales</button>
+                </td>
+            </tr>
+        </tfoot>
+    </table>
+</div>
+
+<div id="configModal" class="modal">
+    <div class="modal-content">
+        <h3 id="modal-title">Configuración</h3>
+        <hr><div id="fields-area"></div>
+        <button class="btn btn-add" style="width: 100%; margin-top: 10px;" onclick="saveConfig()">Guardar</button>
+        <button class="btn" style="background:#95a5a6; width: 100%; margin-top: 5px;" onclick="closeModal()">Cancelar</button>
+    </div>
+</div>
+
+<script>
+    let isAuto = false;
+
+    async function updateData() {
+        const res = await fetch('/api/data');
+        const data = await res.json();
+        document.getElementById('cpu').innerText = data.cpu.toFixed(2) + '%';
+        document.getElementById('ram').innerText = data.ram.toFixed(2) + '%';
+
+        const bTable = document.getElementById('balancer-table');
+        const vTable = document.getElementById('vm-table');
+        const aTable = document.getElementById('auto-table');
+        bTable.innerHTML = ''; vTable.innerHTML = ''; aTable.innerHTML = '';
+
+        data.vms.forEach(vm => {
+            const isOn = vm.status === "running";
+            const row = `<tr>
+                <td><span class="status-dot ${isOn ? 'online' : 'offline'}"></span><strong>${vm.name}</strong></td>
+                <td style="text-align: right;">
+                    <button class="btn btn-del" ${isAuto ? 'disabled' : ''} onclick="eliminarVM('${vm.name}')">Eliminar</button>
+                </td>
+            </tr>`;
+            
+            if(vm.name === "server-debian" || vm.name.includes("balancer")) bTable.innerHTML += row;
+            else if(vm.name.startsWith("auto-server-")) aTable.innerHTML += row;
+            else vTable.innerHTML += row;
+        });
+    }
+
+    function toggleAuto() {
+        isAuto = !isAuto;
+        const btn = document.getElementById('btnAuto');
+        document.querySelectorAll('.ctrl-manual').forEach(el => el.disabled = isAuto);
+        
+        if(isAuto) {
+            btn.innerText = "🛑 Desactivar Gestión Automática";
+            btn.style.background = "#e74c3c";
+        } else {
+            btn.innerText = "Activar Gestión Automática";
+            btn.style.background = "#2980b9";
+        }
+        fetch('/api/config', { method: 'POST', body: JSON.stringify({ auto_enabled: isAuto }) });
+    }
+
+    function openModal(mode) {
+        const area = document.getElementById('fields-area');
+        if(mode === 'vm') {
+            document.getElementById('modal-title').innerText = "Próxima VM Manual";
+            area.innerHTML = `
+                <div class="form-group"><label>Nombre:</label><input type="text" id="in-name" value="server-pro"></div>
+                <div class="form-group"><label>RAM (MB):</label><input type="number" id="in-ram" value="1024"></div>
+                <div class="form-group"><label>Cores:</label><input type="number" id="in-cores" value="1"></div>
+                <input type="hidden" id="mode" value="manual">`;
+        } else {
+            document.getElementById('modal-title').innerText = "Umbrales Auto-Scaling";
+            area.innerHTML = `
+                <div class="form-group"><label>CPU Máx (%):</label><input type="number" id="in-max" value="70"></div>
+                <div class="form-group"><label>CPU Mín (%):</label><input type="number" id="in-min" value="20"></div>
+                <div class="form-group"><label>Tiempo (seg):</label><input type="number" id="in-time" value="60"></div>
+                <input type="hidden" id="mode" value="auto">`;
+        }
+        document.getElementById('configModal').style.display = 'block';
+    }
+
+    async function saveConfig() {
+        const mode = document.getElementById('mode').value;
+        let body = {};
+        if(mode === 'manual') {
+            body = { 
+                vm_name: document.getElementById('in-name').value,
+                ram: parseInt(document.getElementById('in-ram').value),
+                cores: parseInt(document.getElementById('in-cores').value)
+            };
+        } else {
+            body = { 
+                cpu_max: parseFloat(document.getElementById('in-max').value),
+                cpu_min: parseFloat(document.getElementById('in-min').value),
+                time_window: parseInt(document.getElementById('in-time').value)
+            };
+        }
+        await fetch('/api/config', { method: 'POST', body: JSON.stringify(body) });
+        closeModal();
+    }
+
+    async function crearNuevaVM() {
+        const btns = document.querySelectorAll('.btn-add');
+        btns.forEach(btn => { btn.disabled = true; btn.innerText = "Creando..."; });
+        await fetch('/api/crear', { method: 'POST' });
+        btns.forEach(btn => { btn.disabled = false; btn.innerText = "+ Crear e Iniciar VM"; });
+    }
+
+    async function eliminarVM(n) { if(confirm(`¿Eliminar ${n}?`)) await fetch(`/api/eliminar?vm=${n}`); }
+    function closeModal() { document.getElementById('configModal').style.display = 'none'; }
+    setInterval(updateData, 2000);
+    updateData();
+</script>
+</body>
+</html>
